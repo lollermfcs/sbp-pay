@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Оплата через СБП</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{font:16px -apple-system,system-ui,"Segoe UI",Roboto,sans-serif;margin:0;background:#fff;color:#000}
+  main{max-width:480px;margin:0 auto;padding:24px 16px}
+  .card{margin-bottom:24px}
+  h1{font-size:24px;line-height:30px;margin:0;font-weight:700}
+  h1::after{content:"";display:block;width:36px;height:3px;border-radius:2px;background:#ff8c00;margin-top:12px}
+  p{margin:16px 0 12px;color:#777;line-height:22px;font-size:15px}
+  .search{position:relative;margin-bottom:8px}
+  .search input{width:100%;height:48px;padding:0 32px 0 0;border:0;border-bottom:1px solid #cdd2d5;border-radius:0;font-size:17px;color:#000;outline:none;background:transparent;-webkit-appearance:none;appearance:none}
+  .search input::placeholder{color:#999}
+  .search input:focus{border-bottom-color:#ff8c00;box-shadow:0 1px 0 0 #ff8c00}
+  .search svg{position:absolute;right:2px;top:14px;width:20px;height:20px;fill:none;stroke:#999;stroke-width:2;stroke-linecap:round}
+  /* ровно 10 строк по 64px, остальные по скроллу */
+  #banks{max-height:640px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#cdd2d5 transparent}
+  .bank{display:flex;align-items:center;gap:16px;height:64px;cursor:pointer}
+  .bank:active{background:#f5f5f5}
+  .bank img{width:48px;height:48px;border-radius:50%;object-fit:cover;flex:none}
+  .bank span{font-size:17px;font-weight:500;line-height:22px}
+  .empty{padding:16px 0;color:#999}
+  #hint{color:#d0021b;font-size:14px;display:none;margin-top:12px}
+  #qrbox{text-align:center}
+  #qrbox h2{font-size:18px;line-height:24px;margin:0;font-weight:700}
+  #qrbox canvas{width:240px;height:240px;max-width:100%;image-rendering:pixelated;border:1px solid #cdd2d5;border-radius:8px;background:#fff}
+  .nspkrow{text-align:right;margin:0 0 8px}
+  #nspk{color:#ff8c00;font-size:15px;font-weight:500;text-decoration:none}
+  #nspk:active{opacity:.6}
+  #qrcard{background:#f5f5f5;border-radius:8px;padding:12px 16px}
+  #qrcard label{display:block;font-size:12px;color:#777;margin-bottom:4px}
+  #qrcard input{width:100%;height:40px;padding:0;border:0;border-bottom:1px solid #cdd2d5;border-radius:0;font-size:14px;background:transparent;outline:none}
+  #qrcard input:focus{border-bottom-color:#ff8c00}
+</style>
+</head>
+<body>
+<main>
+  <div class="card" id="qrcard">
+    <label for="qr">Ссылка QR (https://qr.nspk.ru/...)</label>
+    <input id="qr" placeholder="https://qr.nspk.ru/AS1000...">
+  </div>
+
+  <div class="card" id="qrbox" style="display:none">
+    <h2>QR для оплаты</h2>
+    <p>Отсканируйте камерой другого устройства или приложением банка</p>
+    <canvas id="qrcanvas" width="1" height="1"></canvas>
+  </div>
+
+  <div class="card">
+    <h1>СБП</h1>
+    <p>Выберите приложение банка, в котором хотите оплатить покупку</p>
+    <div class="search">
+      <input id="search" type="search" placeholder="Поиск" autocomplete="off">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+    </div>
+    <div class="nspkrow"><a id="nspk" href="#">Открыть страницу оплаты НСПК</a></div>
+    <div id="banks"></div>
+    <div id="hint">Приложение не открылось. Попробуйте ещё раз или выберите другой банк.</div>
+  </div>
+
+</main>
+
+<script src="qrcode.js?v=1"></script>
+<script>
+const ua = navigator.userAgent;
+const $ = id => document.getElementById(id);
+
+// НСПК отдаёт отдельный список под каждую платформу: ios / android / desktop
+const detected = /Android/i.test(ua) ? 'android'
+  : (/iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) ? 'ios'
+  : 'desktop';
+const forced = new URLSearchParams(location.search).get('platform'); // для проверки: ?platform=ios|android|desktop
+const platform = ['ios', 'android', 'desktop'].includes(forced) ? forced : detected;
+const LIST_VERSION = '3';           // сбрасывает кэш браузера при обновлении списков
+
+const QRC = '{QRC}';                // место для id из ссылки QR в banks-<platform>.js
+const HIST_KEY = 'sbpHistory';      // последние выбранные клиентом банки (макс. 3, по id)
+let banks = [];
+
+function history() {
+  try { return JSON.parse(localStorage.getItem(HIST_KEY) || '[]').slice(0, 3); } catch { return []; }
+}
+function remember(id) {
+  const h = [id, ...history().filter(x => x !== id)].slice(0, 3);
+  localStorage.setItem(HIST_KEY, JSON.stringify(h));
+}
+// Порядок как в списке участников; топ-3 — только банки, которые клиент выбирал сам
+function ordered() {
+  const h = history();
+  const top = h.map(id => banks.find(b => b.id === id)).filter(Boolean);
+  return top.concat(banks.filter(b => !h.includes(b.id)));
+}
+
+// ?qr= может прийти незакодированным (…?type=01&bank=…&sum=…): берём всё после qr= до конца,
+// убирая только служебный параметр страницы platform
+function qrFromPage() {
+  const s = location.search;
+  const i = s.search(/[?&]qr=/);
+  if (i < 0) return '';
+  let v = s.slice(i + 4).replace(/&platform=[^&]*/g, '');
+  try { v = decodeURIComponent(v); } catch {}
+  return v.trim();
+}
+function getQr() {
+  return (qrFromPage() || $('qr').value || '').trim();
+}
+function parseQr(qr) {
+  let u;
+  try { u = new URL(qr); } catch { return null; }
+  if (u.protocol !== 'https:' || u.hostname !== 'qr.nspk.ru') return null;
+  return u;
+}
+const isWeb = bank => /^https?:\/\//.test(bank.url);
+// подстановка id и параметров QR в url из списка платформы
+const fill = (bank, id, search) => bank.url.replace(QRC, id + search);
+
+// Ссылка зависит от платформы устройства
+const LINKS = {
+  // iOS: url из списка как есть (https — веб банка, schema:// — приложение)
+  ios: (bank, id, search) => fill(bank, id, search),
+  // Android: https — как есть; schema:// — intent с package, чтобы открыть именно приложение банка
+  android: (bank, id, search) => {
+    if (isWeb(bank)) return fill(bank, id, search);
+    const scheme = bank.url.split('://')[0];
+    const pkg = bank.package_name ? `package=${bank.package_name};` : '';
+    return `intent://qr.nspk.ru/${id}${search}#Intent;scheme=${scheme};${pkg}end`;
+  },
+  // desktop: url из списка как есть (мобильные диплинки на десктопе не откроются — покажем подсказку)
+  desktop: (bank, id, search) => fill(bank, id, search),
+};
+function bankUrl(bank, u) {
+  return LINKS[platform](bank, u.pathname.split('/').pop(), u.search);
+}
+
+function openWithFallback(url) {
+  $('hint').style.display = 'none';
+  const t = setTimeout(() => { $('hint').style.display = 'block'; }, 2500);
+  window.addEventListener('pagehide', () => clearTimeout(t), { once: true });
+  location.href = url;
+}
+
+function openBank(bank) {
+  const u = parseQr(getQr());
+  if (!u) return alert('Нужна ссылка вида https://qr.nspk.ru/...');
+  remember(bank.id);
+  const url = bankUrl(bank, u);
+  if (isWeb(bank)) location.href = url;
+  else openWithFallback(url);
+}
+
+function render() {
+  const q = $('search').value.trim().toLowerCase();
+  const box = $('banks');
+  box.textContent = '';
+  const items = ordered().filter(b => b.bankName.toLowerCase().includes(q));
+  if (!items.length) {
+    const d = document.createElement('div');
+    d.className = 'empty'; d.textContent = 'Ничего не найдено';
+    box.appendChild(d); return;
+  }
+  items.forEach(b => {
+    const el = document.createElement('div');
+    el.className = 'bank';
+    const img = document.createElement('img');
+    img.alt = ''; img.src = b.logoURL;
+    img.onerror = () => { img.style.visibility = 'hidden'; };
+    const span = document.createElement('span');
+    span.textContent = b.bankName;
+    el.append(img, span);
+    el.onclick = () => openBank(b);
+    box.appendChild(el);
+  });
+}
+$('search').oninput = render;
+
+// Загружаем список участников для платформы устройства
+function loadBanks() {
+  const s = document.createElement('script');
+  s.src = `banks-${platform}.js?v=${LIST_VERSION}`;
+  s.onload = () => {
+    banks = (window.SBP_BANKS || []).filter(b => b && b.id && b.bankName && b.url);
+    render();
+  };
+  s.onerror = render;
+  document.head.appendChild(s);
+}
+loadBanks();
+
+// Прямая ссылка оплаты НСПК: открываем исходный https://qr.nspk.ru/<id>?… как есть
+function updateNspkLink() {
+  const u = parseQr(getQr());
+  $('nspk').href = u ? u.href : '#';
+  drawQr(u ? u.href : '');
+}
+
+// QR строится из исходной ссылки НСПК (его содержимое и есть эта ссылка), без внешних сервисов
+function drawQr(text) {
+  const box = $('qrbox');
+  if (!text) { box.style.display = 'none'; return; }
+  try {
+    const q = qrcode(0, 'M');
+    q.addData(text);
+    q.make();
+    const n = q.getModuleCount(), margin = 4, cell = 6, size = (n + margin * 2) * cell;
+    const cv = $('qrcanvas');
+    cv.width = cv.height = size;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#000';
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++)
+      if (q.isDark(r, c)) ctx.fillRect((c + margin) * cell, (r + margin) * cell, cell, cell);
+    box.style.display = 'block';
+  } catch { box.style.display = 'none'; }
+}
+$('nspk').onclick = e => {
+  const u = parseQr(getQr());
+  if (!u) { e.preventDefault(); alert('Нужна ссылка вида https://qr.nspk.ru/...'); }
+};
+$('qr').oninput = updateNspkLink;
+
+const preset = qrFromPage();
+if (preset) { $('qr').value = preset; $('qrcard').style.display = 'none'; }
+updateNspkLink();
+</script>
+</body>
+</html>
