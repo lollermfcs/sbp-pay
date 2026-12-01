@@ -31,6 +31,10 @@
   .nspkrow{text-align:right;margin:0 0 8px}
   #nspk{color:#ff8c00;font-size:15px;font-weight:500;text-decoration:none}
   #nspk:active{opacity:.6}
+  .btn{display:block;margin:16px auto 0;max-width:320px;height:48px;line-height:48px;border-radius:8px;background:#ff8c00;color:#fff;font-size:17px;font-weight:500;text-decoration:none;text-align:center}
+  .btn:active{opacity:.8}
+  body.desktop #banklist{display:none}
+  body.mobile #qrbox{display:none!important}
   #qrcard{background:#f5f5f5;border-radius:8px;padding:12px 16px}
   #qrcard label{display:block;font-size:12px;color:#777;margin-bottom:4px}
   #qrcard input{width:100%;height:40px;padding:0;border:0;border-bottom:1px solid #cdd2d5;border-radius:0;font-size:14px;background:transparent;outline:none}
@@ -48,9 +52,10 @@
     <h2>QR для оплаты</h2>
     <p>Отсканируйте камерой другого устройства или приложением банка</p>
     <canvas id="qrcanvas" width="1" height="1"></canvas>
+    <a id="nspkbtn" class="btn" href="#">Перейти в НСПК для оплаты</a>
   </div>
 
-  <div class="card">
+  <div class="card" id="banklist">
     <h1>СБП</h1>
     <p>Выберите приложение банка, в котором хотите оплатить покупку</p>
     <div class="search">
@@ -75,7 +80,10 @@ const detected = /Android/i.test(ua) ? 'android'
   : 'desktop';
 const forced = new URLSearchParams(location.search).get('platform'); // для проверки: ?platform=ios|android|desktop
 const platform = ['ios', 'android', 'desktop'].includes(forced) ? forced : detected;
-const LIST_VERSION = '3';           // сбрасывает кэш браузера при обновлении списков
+const LIST_VERSION = '4';           // сбрасывает кэш браузера при обновлении списков
+// desktop: только QR + кнопка перехода в НСПК; мобильные: список банков + ссылка в НСПК, без QR
+const isDesktop = platform === 'desktop';
+document.body.classList.add(isDesktop ? 'desktop' : 'mobile');
 
 const QRC = '{QRC}';                // место для id из ссылки QR в banks-<platform>.js
 const HIST_KEY = 'sbpHistory';      // последние выбранные клиентом банки (макс. 3, по id)
@@ -129,8 +137,6 @@ const LINKS = {
     const pkg = bank.package_name ? `package=${bank.package_name};` : '';
     return `intent://qr.nspk.ru/${id}${search}#Intent;scheme=${scheme};${pkg}end`;
   },
-  // desktop: url из списка как есть (мобильные диплинки на десктопе не откроются — покажем подсказку)
-  desktop: (bank, id, search) => fill(bank, id, search),
 };
 function bankUrl(bank, u) {
   return LINKS[platform](bank, u.pathname.split('/').pop(), u.search);
@@ -188,13 +194,13 @@ function loadBanks() {
   s.onerror = render;
   document.head.appendChild(s);
 }
-loadBanks();
+if (!isDesktop) loadBanks();
 
 // Прямая ссылка оплаты НСПК: открываем исходный https://qr.nspk.ru/<id>?… как есть
 function updateNspkLink() {
   const u = parseQr(getQr());
-  $('nspk').href = u ? u.href : '#';
-  drawQr(u ? u.href : '');
+  $('nspk').href = $('nspkbtn').href = u ? u.href : '#';
+  if (isDesktop) drawQr(u ? u.href : '');
 }
 
 // QR строится из исходной ссылки НСПК (его содержимое и есть эта ссылка), без внешних сервисов
@@ -216,7 +222,7 @@ function drawQr(text) {
     box.style.display = 'block';
   } catch { box.style.display = 'none'; }
 }
-$('nspk').onclick = e => {
+$('nspk').onclick = $('nspkbtn').onclick = e => {
   const u = parseQr(getQr());
   if (!u) { e.preventDefault(); alert('Нужна ссылка вида https://qr.nspk.ru/...'); }
 };
